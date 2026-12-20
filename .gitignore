@@ -1,0 +1,80 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# The .vscode folder contains launch configuration and tasks you configure in
+# VS Code which you may wish to be included in version control, so this line
+# is commented out by default.
+#.vscode/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+
+# Symbolication related
+app.*.symbols
+
+# Obfuscation related
+app.*.map.json
+
+# Android Studio will place build artifacts here
+/android/app/debug
+/android/app/profile
+/android/app/release
+
+# Widget Preview related
+.widget_preview/
+
+# Local notes, course material and archived implementations
+*.md
+/documentation/
+/course_materials/
+/archive/
+/.agents/
+/.codex/
+/.vscode/
+/test/failures/
+
+# Local Firebase configuration and credentials
+/firebase.json
+/lib/firebase_options.dart
+google-services.json
+GoogleService-Info.plist
+*service-account*.json
+*firebase-adminsdk*.json
+.env
+.env.*
+*.pem
+*.p12
+*.jks
+*.keystore
+key.properties
+
+# Personal photographs and payment QR codes
+/assets/images/*.jpg
+/assets/images/*.jpeg
+/assets/payment/*
+!/assets/payment/.gitkeep
+/archive/order_server/*firebase-adminsdk*.json

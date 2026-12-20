@@ -1,0 +1,181 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function ownsProfile(uid) {
+      return request.auth != null
+        && request.auth.uid == uid
+        && request.auth.token.email_verified == true;
+    }
+
+    function validProfile(data) {
+      return data.keys().hasAll(['fullName', 'email', 'role', 'photoUrl', 'createdAt'])
+        && data.keys().hasOnly(['fullName', 'email', 'role', 'photoUrl', 'createdAt'])
+        && data.fullName is string
+        && data.email is string
+        && data.role in ['customer', 'owner']
+        && data.photoUrl is string
+        && data.createdAt is timestamp;
+    }
+
+    match /users/{uid} {
+      allow get: if ownsProfile(uid);
+      allow get: if hasRole('owner') && resource.data.role == 'customer';
+      allow list: if false;
+      allow create: if ownsProfile(uid)
+        && validProfile(request.resource.data)
+        && request.resource.data.role == 'customer'
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.createdAt == request.time;
+      allow update: if ownsProfile(uid)
+        && validProfile(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['fullName', 'photoUrl']);
+      allow delete: if false;
+    }
+
+    function hasRole(role) {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == role;
+    }
+
+    match /orders/{orderId} {
+      function validDocument(d) {
+        let rate = (d.printingType == 'Colored' ? 5 : 3) + (d.paperSize == 'Long' ? 1 : 0);
+        return d['service'] == 'Document Printing'
+          && d.file.resourceType == 'raw' && d.format in ['pdf', 'doc', 'docx']
+          && d.printingType in ['Black & White', 'Colored']
+          && d.paperSize in ['Short', 'A4', 'Long'] && d.rate == rate
+          && ((d.pageCount == null && d.totalUnits == null && d.total == null)
+            || (d.format == 'pdf' && d.pageCount is int && d.pageCount > 0
+              && d.totalUnits == d.pageCount * d.quantity && d.total == d.totalUnits * rate));
+      }
+
+      function validPhoto(d) {
+        return d['service'] == 'ID Picture Printing'
+          && d.file.resourceType == 'image' && d.format in ['jpg', 'jpeg', 'png']
+          && d.paperSize == 'Photo Paper'
+          && ((d.pictureSize == '1×1 inch' && d.oneByOne == 8 && d.twoByTwo == 0 && d.rate == 30)
+            || (d.pictureSize == '2×2 inches' && d.oneByOne == 0 && d.twoByTwo == 4 && d.rate == 40)
+            || (d.pictureSize == 'Mixed Package' && d.oneByOne == 2 && d.twoByTwo == 2 && d.rate == 50))
+          && d.piecesPerSet == d.oneByOne + d.twoByTwo
+          && d.totalUnits == d.piecesPerSet * d.quantity && d.total == d.quantity * d.rate;
+      }
+
+      function validProof(url) {
+        return url is string && url.size() <= 1000
+          && url.matches('https://res[.]cloudinary[.]com/axoafxtn/image/upload/[a-zA-Z0-9_./-]+')
+          && !url.matches('.*[.][.].*');
+      }
+
+      function validPayment(d) {
+        return (d.paymentMethod == 'Pay at Shop'
+            && d.paymentStatus == 'Payment due at pickup'
+            && !d.keys().hasAny(['paymentProvider', 'proofUrl']))
+          || (d.paymentMethod == 'Online Payment'
+            && d.total is int && d.total > 0
+            && d.paymentProvider in ['GCash', 'MariBank']
+            && d.paymentStatus == 'Awaiting Verification'
+            && validProof(d.proofUrl));
+      }
+
+      function validOrder(d) {
+        return d.customerUid == request.auth.uid
+          && d.keys().hasOnly(['customerUid', 'file', 'filename', 'format', 'size', 'service',
+            'quantity', 'instructions', 'pickupAt', 'createdAt', 'status', 'paymentMethod',
+            'paymentStatus', 'paymentProvider', 'proofUrl', 'rate', 'totalUnits', 'total', 'paperSize', 'printingType',
+            'pageCount', 'pictureSize', 'piecesPerSet', 'oneByOne', 'twoByTwo'])
+          && d.createdAt == request.time && d.pickupAt is timestamp && d.pickupAt > request.time
+          && d.status == 'Pending' && validPayment(d)
+          && d.quantity is int && d.quantity > 0 && d.size is int && d.size > 0 && d.size <= 10485760
+          && d.rate is int && (d.total == null || (d.total is int && d.total > 0))
+          && (d.totalUnits == null || (d.totalUnits is int && d.totalUnits > 0))
+          && d.instructions is string && d.instructions.size() <= 2000
+          && d.filename is string && d.filename.size() > 0 && d.filename.size() <= 255
+          && d.file.keys().hasOnly(['resourceType', 'publicId', 'secureUrl', 'type'])
+          && d.file.type == 'upload' && d.file.publicId is string && d.file.publicId.size() > 0
+          && d.file.secureUrl is string
+          && d.file.secureUrl.matches('https://res[.]cloudinary[.]com/axoafxtn/' + d.file.resourceType + '/upload/.+')
+          && (d['service'] == 'Document Printing' ? validDocument(d) : validPhoto(d));
+      }
+
+      function validPaymentTime(before, after) {
+        let changes = after.diff(before).affectedKeys();
+        let collecting = before.paymentStatus != after.paymentStatus
+          && after.paymentStatus in ['Paid Online', 'Paid at Shop'];
+        return collecting
+          ? (!('paidAt' in before) && after.paidAt == request.time
+            && changes.hasOnly(['status', 'paymentStatus', 'paidAt']))
+          : changes.hasOnly(['status', 'paymentStatus']);
+      }
+
+      function validProgress() {
+        let before = resource.data;
+        let after = request.resource.data;
+        return validPaymentTime(before, after)
+          && before.total is int && before.total > 0
+          && before.paymentMethod == 'Pay at Shop'
+          && before.paymentStatus == 'Payment due at pickup'
+          && ((before.status == 'Pending' && after.status == 'Printing'
+               && after.paymentStatus == before.paymentStatus)
+            || (before.status == 'Printing' && after.status == 'Ready for Pickup'
+               && after.paymentStatus == before.paymentStatus)
+            || (before.status == 'Ready for Pickup' && after.status == 'Picked Up'
+               && after.paymentStatus == 'Paid at Shop'));
+      }
+
+      function onlineProgress() {
+        let before = resource.data;
+        let after = request.resource.data;
+        return before.paymentMethod == 'Online Payment'
+          && before.total is int && before.total > 0
+          && validPaymentTime(before, after)
+          && ((before.status == 'Pending' && before.paymentStatus == 'Awaiting Verification'
+              && ((after.status == 'Pending' && after.paymentStatus == 'New Proof Required')
+                || (after.status == 'Printing' && after.paymentStatus == 'Paid Online')))
+            || (before.paymentStatus == 'Paid Online' && after.paymentStatus == 'Paid Online'
+              && ((before.status == 'Printing' && after.status == 'Ready for Pickup')
+                || (before.status == 'Ready for Pickup' && after.status == 'Picked Up'))));
+      }
+
+      function replaceProof() {
+        let before = resource.data;
+        let after = request.resource.data;
+        return before.customerUid == request.auth.uid
+          && before.paymentMethod == 'Online Payment' && before.status == 'Pending'
+          && before.paymentStatus == 'New Proof Required'
+          && after.diff(before).affectedKeys().hasOnly(['proofUrl', 'paymentStatus'])
+          && after.paymentStatus == 'Awaiting Verification'
+          && validProof(after.proofUrl) && after.proofUrl != before.proofUrl;
+      }
+
+      function validPageCount() {
+        let before = resource.data;
+        let after = request.resource.data;
+        return before.paymentMethod == 'Pay at Shop' && before['service'] == 'Document Printing' && before.status == 'Pending' && before.pageCount == null
+          && after.diff(before).affectedKeys().hasOnly(['pageCount', 'totalUnits', 'total'])
+          && after.pageCount is int && after.pageCount > 0
+          && after.totalUnits is int && after.totalUnits == after.pageCount * before.quantity
+          && after.total is int && after.total == after.totalUnits * before.rate
+          && after.total > 0;
+      }
+
+      allow get, list: if hasRole('owner')
+        || (hasRole('customer') && resource.data.customerUid == request.auth.uid);
+      allow create: if hasRole('customer') && validOrder(request.resource.data);
+      allow delete: if false;
+      allow update: if hasRole('customer')
+        && resource.data.customerUid == request.auth.uid
+        && resource.data.status == 'Picked Up'
+        && !('customerHidden' in resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['customerHidden'])
+        && request.resource.data.customerHidden == true;
+      allow update: if hasRole('customer') && replaceProof();
+      allow update: if hasRole('owner') && (validProgress() || onlineProgress() || validPageCount());
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
